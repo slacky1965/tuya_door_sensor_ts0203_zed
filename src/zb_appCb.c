@@ -71,6 +71,8 @@ ota_callBack_t app_otaCb = {
 static ev_timer_event_t *steerTimerEvt = NULL;
 static ev_timer_event_t *rejoinBackoffTimerEvt = NULL;
 
+static void app_scheduleRejoin(void);
+
 /**********************************************************************
  * FUNCTIONS
  */
@@ -102,14 +104,34 @@ static s32 app_rejoinBackoff(void *arg)
         return -1;
     }
 
-    //printf("rejoin mode = %d\n", rejoinMode);
-
     zb_rejoinSecModeSet(rejoinMode);
-    zb_rejoinReq(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
-
+    u8 status = zb_rejoinReq(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
+    if (status != ZDO_SUCCESS) {
+        APP_DEBUG(UART_PRINTF_MODE, "Rejoin request failed: 0x%02x\r\n", status);
+    }
     rejoinMode = !rejoinMode;
 
     return 0;
+}
+
+static void app_scheduleRejoin(void)
+{
+    if (!rejoinBackoffTimerEvt) {
+        rejoinBackoffTimerEvt = TL_ZB_TIMER_SCHEDULE(app_rejoinBackoff, NULL, TIMEOUT_1MIN);
+        if (!rejoinBackoffTimerEvt) {
+            APP_DEBUG(UART_PRINTF_MODE, "Unable to schedule rejoin\r\n");
+        }
+    }
+}
+
+static void app_startRejoin(u8 mode)
+{
+    zb_rejoinSecModeSet(mode);
+    u8 status = zb_rejoinReq(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
+    if (status != ZDO_SUCCESS) {
+        APP_DEBUG(UART_PRINTF_MODE, "Rejoin request failed: 0x%02x\r\n", status);
+        app_scheduleRejoin();
+    }
 }
 
 /*********************************************************************
@@ -139,6 +161,9 @@ void zb_bdbInitCb(u8 status, u8 joinedNetwork)
         if (joinedNetwork) {
             g_appCtx.net_steer_start = false;
             app_setPollRate(TIMEOUT_1MIN);
+            if (device->device_en) {
+                app_iasResync();
+            }
 
 #ifdef ZCL_OTA
             ota_queryStart(APP_OTA_PERIODIC_QUERY_INTERVAL);
@@ -160,10 +185,7 @@ void zb_bdbInitCb(u8 status, u8 joinedNetwork)
         }
     } else {
         if (joinedNetwork) {
-            //zb_rejoinReqWithBackOff(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
-            if (!rejoinBackoffTimerEvt) {
-                rejoinBackoffTimerEvt = TL_ZB_TIMER_SCHEDULE(app_rejoinBackoff, NULL, 60 * 1000);
-            }
+            app_scheduleRejoin();
         }
     }
 }
@@ -200,7 +222,9 @@ void zb_bdbCommissioningCb(u8 status, void *arg)
         }
 
         if (!zb_isDeviceJoinedNwk()) {
-            zb_rejoinReq(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
+            app_startRejoin(REJOIN_SECURITY);
+        } else if (device->device_en) {
+            app_iasResync();
         }
 
 #ifdef ZCL_POLL_CTRL
@@ -246,14 +270,10 @@ void zb_bdbCommissioningCb(u8 status, void *arg)
     case BDB_COMMISSION_STA_NOT_PERMITTED:
         break;
     case BDB_COMMISSION_STA_PARENT_LOST:
-        zb_rejoinSecModeSet(REJOIN_SECURITY);
-        zb_rejoinReq(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
-        //zb_rejoinReqWithBackOff(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
+        app_startRejoin(REJOIN_SECURITY);
         break;
     case BDB_COMMISSION_STA_REJOIN_FAILURE:
-        if (!rejoinBackoffTimerEvt) {
-            rejoinBackoffTimerEvt = TL_ZB_TIMER_SCHEDULE(app_rejoinBackoff, NULL, 60 * 1000);
-        }
+        app_scheduleRejoin();
         break;
     default:
         break;
@@ -392,7 +412,6 @@ void app_nwkStatusIndHandler(zdo_nwk_status_ind_t *pNwkStatusInd)
             //printf("curFC = %d, rcvFC = %d, failCnt = %d\n", nbe->incomingFrameCnt, nbe->receivedFrameCnt, nbe->frameCounterFailCnt);
         }
     } else if (pNwkStatusInd->status == NWK_COMMAND_STATUS_BAD_KEY_SEQUENCE_NUMBER) {
-        zb_rejoinSecModeSet(REJOIN_INSECURITY);
-        zb_rejoinReq(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
+        app_startRejoin(REJOIN_INSECURITY);
     }
 }
