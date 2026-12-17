@@ -37,7 +37,6 @@ void door_handler() {
     uint8_t cmd_onoff;
 
     if (zb_getLocalShortAddr() >= 0xFFF8) return;
-    if (!zb_isDeviceJoinedNwk()) zb_rejoinReq(zb_apsChannelMaskGet(), g_bdbAttrs.scanDuration);
 
     if (drv_gpio_read(device->door_gpio.gpio)) {
         close_count = 0;
